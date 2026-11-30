@@ -12,7 +12,13 @@ describe("copy stack preview helpers", () => {
     expect(barcodeLabelStatus("ABC123456789", false, rules).status).toBe("Ready");
     expect(barcodeLabelStatus(null, false, rules)).toMatchObject({ status: "Missing", ariaLabel: "Missing barcode" });
     expect(barcodeLabelStatus("ABC123456789", true, rules)).toMatchObject({ status: "Duplicate", reason: expect.stringContaining("another active") });
-    expect(barcodeLabelStatus("BAD", false, rules)).toMatchObject({ status: "Invalid", ariaLabel: expect.stringContaining("exactly 12") });
+    expect(barcodeLabelStatus("1623339é", false, rules)).toMatchObject({ status: "Invalid", ariaLabel: expect.stringContaining("printable ASCII") });
+  });
+
+  it("accepts any-length code128 values as Ready (8-digit supplier barcodes)", () => {
+    const rules = { type: "code128" as const, length: 12 };
+    expect(barcodeLabelStatus("16233397", false, rules).status).toBe("Ready");
+    expect(barcodeLabelStatus("12345678901234567890", false, rules).status).toBe("Ready");
   });
   it("expands in selection order, deduplicates SVG URLs, and pages at 60", () => {
     const rows = [{ gid: "a", barcode: "123456789012" }, { gid: "b", barcode: "123456789012" }];

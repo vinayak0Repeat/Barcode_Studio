@@ -49,11 +49,27 @@ describe("validateValue", () => {
     );
   });
 
-  it("validates code128 by configured total length only", () => {
+  it("accepts code128 values of any length (8, 12 and 20 digits)", () => {
+    // 8-digit supplier barcodes (e.g. SmokeTime 16233397) must be valid.
+    expect(validateValue("16233397", { type: "code128", length: 12 })).toEqual([]);
+    // 12-digit internal format stays valid.
     expect(validateValue("990000000001", { type: "code128", length: 12 })).toEqual([]);
-    expect(validateValue("9900000001", { type: "code128", length: 12 })[0]).toMatch(
-      /exactly 12/,
-    );
+    // Longer values are valid too.
+    expect(validateValue("12345678901234567890", { type: "code128", length: 12 })).toEqual([]);
+    // `length` is ignored for code128: a different configured length changes nothing.
+    expect(validateValue("16233397", { type: "code128", length: 4 })).toEqual([]);
+  });
+
+  it("rejects code128 values with characters outside printable ASCII", () => {
+    expect(
+      validateValue("1623339é", { type: "code128", length: 12 }),
+    ).toEqual(["code128 values must use printable ASCII characters"]);
+    expect(
+      validateValue("123\t456", { type: "code128", length: 12 })[0],
+    ).toMatch(/printable ASCII/);
+    expect(
+      validateValue("1623339\u007F", { type: "code128", length: 12 })[0],
+    ).toMatch(/printable ASCII/);
   });
 
   it("rejects empty values", () => {

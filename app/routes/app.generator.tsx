@@ -655,8 +655,10 @@ export default function GeneratorPage() {
             </label>
             <s-paragraph>
               <s-text color="subdued">
-                Type: {loaderData.barcodeType} · required length: {loaderData.barcodeLength}{" "}
-                characters. Values already used by another variant (any status) are rejected.
+                Type: {loaderData.barcodeType} · generated values use {loaderData.barcodeLength}{" "}
+                characters (prefix + padding). Existing barcodes of any length are accepted,
+                as long as they use printable ASCII. Values already used by another variant
+                (any status) are rejected.
               </s-text>
             </s-paragraph>
             {editing.error && <s-banner tone="critical">{editing.error}</s-banner>}

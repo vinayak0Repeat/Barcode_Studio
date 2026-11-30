@@ -181,6 +181,12 @@ export default function SettingsPage() {
           />
         </label>
         {errors?.barcodeLength && <s-text tone="critical">{errors.barcodeLength}</s-text>}
+        <s-paragraph>
+          <s-text color="subdued">
+            This length applies to newly generated barcodes only. Existing
+            barcodes of any length stay valid and printable.
+          </s-text>
+        </s-paragraph>
         <label>
           Barcode type
           <select

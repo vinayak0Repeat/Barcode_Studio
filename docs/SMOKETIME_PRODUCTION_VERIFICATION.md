@@ -58,11 +58,12 @@ would settle it.
    (`webhooks.shop.redact.tsx:4-10`). All catalog/activity/print data is retained in
    our Postgres after uninstall. GDPR consideration before a real client store.
 9. **Read fidelity is good** (cursor pagination on products AND variants, failed
-   syncs never marked complete, cache deletes hit only our DB), with two caveats:
+   syncs never marked complete, cache deletes hit only our DB), with one caveat:
    whether the unfiltered `products` query returns draft/archived products is
-   **UNVERIFIED** (settle empirically, §9.3), and the "invalid" report flags any
-   barcode whose length ≠ configured length — real EAN-13/ITF-14 supplier barcodes
-   WILL be reported invalid at the default length 12 (§4.4).
+   **UNVERIFIED** (settle empirically, §9.3). The former "invalid = length ≠
+   configured length" rule has been REMOVED for Code128 (2026-11-30): supplier
+   barcodes of any length are now valid; only empty or non-printable-ASCII
+   values are invalid (§4.4).
 10. **Bottom line:** install read-only is safe once the three conditions in (2) are
     met; first writes are safe for 3–5 barcode-missing variants once the §7.4
     safeguards (snapshot + small batch + notification) are in place.
@@ -275,30 +276,33 @@ archived variant still blocks reuse (taken set = ALL statuses,
 - **missing** = `barcode IS NULL` (`status.server.ts:73-74`).
 - **duplicate** = same barcode on 2+ variants of **ACTIVE** products
   (`status.server.ts:22-30`; report twin `reports/rows.server.ts:42-47`).
-- **invalid** = `validateValue(barcode, config)` fails — for code128 this is **an
-  exact-length check only** (`validate.shared.ts:15`); config is locked to code128
-  (`settings.server.ts:59-63`) with total length 4–20 (default 12:
-  prefix "99" + 10 digits, `seed.server.ts:139-142,162`).
+- **invalid** = `validateValue(barcode, config)` fails — for code128 this is now
+  **variable length + printable-ASCII only** (`validate.shared.ts`); the shop's
+  configured `barcodeLength` (4–20, default 12: prefix "99" + 10 digits,
+  `seed.server.ts:139-142,162`) is the GENERATION length only and is no longer
+  enforced against existing values. **(Changed 2026-11-30: previously an
+  exact-length check, which misreported supplier barcodes.)**
 
-**Consequence for real SmokeTime supplier barcodes at the default length 12:**
+**Consequence for real SmokeTime supplier barcodes (post-fix):**
 
-| Supplier format | Length | Verdict at default config |
+| Supplier format | Length | Verdict |
 |---|---|---|
-| UPC-A | 12 | passes (reported valid) |
-| EAN-13 | 13 | **reported INVALID** ("must be exactly 12 characters (got 13)") |
-| ITF-14 | 14 | **reported INVALID** |
-| Code128 text ≠ 12 chars | varies | **reported INVALID** |
+| UPC-A | 12 | valid |
+| EAN-13 | 13 | **valid** (renders as Code128; the EAN-13 checksum is NOT checked for shop-type code128) |
+| ITF-14 | 14 | **valid** (renders as Code128) |
+| 8-digit SmokeTime codes (e.g. 16233397) | 8 | **valid** — the case that triggered the fix |
+| Any-length ASCII text | varies | valid |
+| Empty or non-ASCII (accents, tabs) | — | **reported INVALID** |
 
-So EAN-13/ITF-14 barcodes appear in the Reports → invalid tab and carry an
-"Invalid" badge on Print Labels (`barcode/status.shared.ts:3-9`). **This is a
-misreporting risk, not an overwrite risk**: generate skips them (non-empty),
-`resolveDuplicates` only touches duplicates, and `setBarcode` would *reject* a
-13-character replacement (so staff cannot even re-enter a valid EAN-13 unless the
-configured length is changed to 13 in Settings, which only affects future values).
-Mitigation for SmokeTime: either set the configured length to match the dominant
-supplier format before staff start using reports, or brief staff that "invalid"
-here means "not our internal format". Changing the length later does not touch
-existing barcodes (`app.settings.tsx:96-101`).
+EAN-13/ITF-14/8-digit barcodes no longer appear in the Reports → invalid tab and
+no longer carry an "Invalid" badge on Print Labels (`barcode/status.shared.ts:3-9`).
+Values with characters outside printable ASCII still fail validation, and the
+renderer degrades those to a "Barcode unavailable" placeholder
+(`barcodeVector.server.ts`) if one slips through. `setBarcode` now accepts
+supplier-length values, so staff can re-enter them. Uniqueness is unchanged:
+the taken set (all statuses + `BurnedValue`) still blocks reuse, and duplicate
+detection is still ACTIVE-variant, exact-value — relaxing length cannot create
+duplicates.
 
 ### 4.5 CSV/report exports
 
@@ -535,7 +539,7 @@ taken before the write. Without one of these, old values are unrecoverable.
 | R5 | OAuth redirect mismatch: tomls register `/api/auth` but the auth route is `/auth/*` — install may fail on the callback | **MEDIUM** (install-blocking if real) | `shopify.app.toml:68`; `auth.$.tsx`; `docs/PROJECT_OVERVIEW.md` §18.9/§20.4 | Prove a fresh install on staging first; fix redirect_urls if it fails | YES (verify on staging) |
 | R6 | Metafield-definition mutation (M4) bypasses the write guard | LOW (flag off by default) | `metafield-definitions.server.ts:28-58`; `shopify.server.ts:30-32` | Keep `ENABLE_VARIANT_METAFIELD_DEFINITIONS` unset; longer term put it behind the guard | NO (config); YES before multi-store |
 | R7 | Compliance handlers are stubs; uninstall leaves all shop data in our DB | MEDIUM (legal) | `webhooks.app.uninstalled.tsx:12-14`; redact stubs | Inform owner of retention; implement deletion before wider rollout (guide A7) | NO for pilot; YES before App Store/other stores |
-| R8 | "Invalid" report flags valid supplier EAN-13/ITF-14 barcodes → staff pressure to "fix" | MEDIUM (behavioural) | `validate.shared.ts:15` (length-only), default length 12 | Brief staff; optionally set configured length to 13; generate/resolve cannot touch them anyway (§4.4) | NO (briefing) |
+| R8 | ~~"Invalid" report flags valid supplier EAN-13/ITF-14 barcodes → staff pressure to "fix"~~ **RESOLVED 2026-11-30**: Code128 validation is now any-length + printable-ASCII (`validate.shared.ts`); supplier barcodes of any length are valid | ~~MEDIUM~~ resolved | `validate.shared.ts` (`validateValue`) | Done — only empty/non-ASCII values are invalid now (§4.4) | NO (fixed) |
 | R9 | Stuck `JobRun` "running" after crash blocks writes/settings (shared lock) | MEDIUM | `docs/DEPLOYMENT_GUIDE.md` A5; `claimWriteJob` | SQL fix documented (guide §12); watch JobRuns week 1 | NO (known workaround) |
 | R10 | Adding SKUs to variants that had none changes downstream system behaviour (n8n/Odoo/B2B) | MEDIUM | §5.2 | Notify before first write (§5.3); first batch = barcode-missing variants only, defer SKU generation | YES (notification) |
 | R11 | `setBarcode`/`setSku` bypass the per-shop job lock (can run concurrent with a batch) | LOW | `engine.server.ts:632-669`; `sku/engine.server.ts:454-490` (no `claimWriteJob`) | Accept for pilot (single-user); note for future fix | NO |
@@ -689,9 +693,9 @@ taken before the write. Without one of these, old values are unrecoverable.
 3. **Duplicate policy for SmokeTime:** are legacy duplicate barcodes intentional
    (e.g. same product in two locations)? If not, who signs off before anyone uses
    "Resolve"?
-4. **Configured barcode length:** SmokeTime supplier barcodes are EAN-13/UPC-A/ITF-
-   14 — do we set the internal format length to 12 (UPC-A-compatible) or 13, and do
-   we accept that supplier barcodes of other lengths will show as "Invalid"?
+4. **Configured barcode length: RESOLVED (2026-11-30)** — Code128 validation no
+   longer enforces the configured length; keep it at 12 for *generated* values
+   (UPC-A-compatible) and supplier barcodes of any length are accepted (§4.4).
 5. **SKU generation scope:** is adding SKUs to variants that had none actually
    wanted by n8n/Odoo/B2B (§5.2), or should SKU writes stay disabled for SmokeTime?
 6. **Compliance:** is the stub `shop/redact` + data-retention-after-uninstall

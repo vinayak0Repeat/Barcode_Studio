@@ -109,9 +109,16 @@ describe("buildLabelData", () => {
   });
 
   it("skips invalid barcodes for the configured type", () => {
-    const result = buildLabelData({ ...variant, barcode: "123" }, LAYOUT_PRESETS.Retail, barcodeRules);
+    const result = buildLabelData({ ...variant, barcode: "1623339é" }, LAYOUT_PRESETS.Retail, barcodeRules);
     expect(result.kind).toBe("skipped");
-    expect(result.kind === "skipped" && result.reason).toMatch(/exactly 12/);
+    expect(result.kind === "skipped" && result.reason).toMatch(/printable ASCII/);
+  });
+
+  it("accepts 8-digit supplier barcodes and renders them", () => {
+    const built = buildLabelData({ ...variant, barcode: "16233397" }, LAYOUT_PRESETS.Shelf, barcodeRules);
+    expect(built.kind === "ok" && built.data.barcode).toBe("16233397");
+    const rendered = renderLabelSvgOrHtml(built.kind === "ok" ? built.data : null!, { widthMm: 50, heightMm: 25 }, LAYOUT_PRESETS.Shelf);
+    expect(rendered.kind === "rendered" && rendered.html).toContain("16233397");
   });
 });
 
@@ -308,13 +315,23 @@ describe("buildPrintPlan (print action core)", () => {
 
     // invalid cache barcodes are skipped too
     const plan2 = buildPrintPlan(
-      [...cacheRows, { ...cacheRows[0]!, gid: "bad", barcode: "123" }],
+      [...cacheRows, { ...cacheRows[0]!, gid: "bad", barcode: "1623339é" }],
       ["bad"],
       settings,
       barcodeRules,
     );
     expect(plan2.skipped[0]!.variantGid).toBe("bad");
     expect(plan2.skipped[0]!.reason).toMatch(/invalid barcode/);
+
+    // 8-digit supplier barcodes are VALID: they must print, not be skipped
+    const plan3 = buildPrintPlan(
+      [...cacheRows, { ...cacheRows[0]!, gid: "supplier8", barcode: "16233397" }],
+      ["supplier8"],
+      settings,
+      barcodeRules,
+    );
+    expect(plan3.skipped).toHaveLength(0);
+    expect(plan3.lines[0]).toMatchObject({ variantGid: "supplier8", barcode: "16233397" });
   });
 
   it("computes counts from the plan (job row numbers)", () => {
