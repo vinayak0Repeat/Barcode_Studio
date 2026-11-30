@@ -1,7 +1,7 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "32d09f5b59a2624cec6d15e66fd84988"
-application_url = "https://example.com"
+application_url = "https://smoketime.labels.0repeat.com"
 embedded = true
 name = "Barcode Studio"
 
@@ -65,7 +65,7 @@ api_version = "2027-01"
   compliance_topics = [ "shop/redact" ]
 
 [auth]
-redirect_urls = [ "https://example.com/api/auth" ]
+redirect_urls = [ "https://smoketime.labels.0repeat.com/api/auth" ]
 
 [build]
 automatically_update_urls_on_dev = true
