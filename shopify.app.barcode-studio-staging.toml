@@ -2,7 +2,7 @@
 
 client_id = "8e008e51a8f5454c555a62c8b46188c0"
 name = "Barcode Studio"
-application_url = "https://barcodestudio-production.up.railway.app"
+application_url = "https://labels.0repeat.com"
 embedded = true
 
 [access_scopes]
@@ -10,10 +10,46 @@ embedded = true
 scopes = "read_inventory,read_products,write_products,write_inventory"
 
 [auth]
-redirect_urls = [ "https://barcodestudio-production.up.railway.app/api/auth" ]
+redirect_urls = [ "https://labels.0repeat.com/api/auth" ]
 
 [webhooks]
 api_version = "2027-01"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/create"
+  topics = [ "products/create" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/update"
+  topics = [ "products/update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/delete"
+  topics = [ "products/delete" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/bulk_operations/finish"
+  topics = [ "bulk_operations/finish" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/data_request"
+  compliance_topics = [ "customers/data_request" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/redact"
+  compliance_topics = [ "customers/redact" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/shop/redact"
+  compliance_topics = [ "shop/redact" ]
 
 [build]
 automatically_update_urls_on_dev = false
