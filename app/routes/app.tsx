@@ -44,7 +44,7 @@ export default function App() {
   return (
     <AppProvider apiKey={apiKey}>
       <s-app-nav>
-        <s-link href="/app">Dashboard</s-link>
+        <s-link href="/app" {...{ rel: "home" }}>Dashboard</s-link>
         <s-link href="/app/print-labels">Print Labels</s-link>
         <s-link href="/app/generator">Barcode Generator</s-link>
         <s-link href="/app/sku-generator">SKU Generator</s-link>
