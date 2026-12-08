@@ -29,7 +29,7 @@ import {
  * ("Generate barcode" and "Print barcode labels").
  *
  * POST /api/product-barcode-action
- * Body: { operation: "status" | "generate", productGid: "gid://shopify/Product/<id>" }
+ * Body: { operation: "status" | "generate" | "printUrl", productGid: "gid://shopify/Product/<id>" }
  *
  * Contract:
  * - authenticate.admin verifies the signed ID-token that Shopify adds to
@@ -78,6 +78,31 @@ function jsonError(
 interface CachedProductView {
   product: { gid: string; title: string | null; status: string | null };
   variants: Array<{ gid: string; barcode: string | null }>;
+}
+
+/** Build the embedded Print Labels URL from authenticated app/store context. */
+function handlePrintUrl(ctx: RouteContext, productGid: string): Response {
+  const apiKey = process.env.SHOPIFY_API_KEY;
+  if (!apiKey) {
+    return jsonError(ctx, 500, {
+      code: "app_configuration_error",
+      message: "Barcode Studio could not resolve its Shopify app URL. Please try again later.",
+    });
+  }
+
+  const storeSlug = ctx.shop.replace(/\.myshopify\.com$/i, "");
+  if (!storeSlug) {
+    return jsonError(ctx, 500, {
+      code: "app_configuration_error",
+      message: "Barcode Studio could not resolve this store's Shopify admin URL.",
+    });
+  }
+
+  const url = new URL(
+    `https://admin.shopify.com/store/${encodeURIComponent(storeSlug)}/apps/${encodeURIComponent(apiKey)}/app/print-labels`,
+  );
+  url.searchParams.set("productGid", productGid);
+  return jsonOk(ctx, 200, { ok: true, operation: "printUrl", url: url.toString() });
 }
 
 /** Shop-scoped cache read: the product row plus its variant gids/barcodes. */
@@ -316,6 +341,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   try {
     switch (parsed.value.operation) {
+      case "printUrl":
+        return handlePrintUrl(ctx, parsed.value.productGid);
       case "status":
         return await handleStatus(ctx, parsed.value.productGid);
       case "generate":

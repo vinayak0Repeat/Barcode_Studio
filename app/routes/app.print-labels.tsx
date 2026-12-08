@@ -798,7 +798,15 @@ export default function PrintLabelsPage() {
   const [restoreNotice, setRestoreNotice] = useState<string | null>(() => loaderData.restore?.missing.length ? `Could not restore: ${loaderData.restore.missing.join("; ")}` : null);
   const [productLinkStatus, setProductLinkStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error" | "unsynced">("idle");
   const [productLinkNotice, setProductLinkNotice] = useState<string | null>(null);
-  const productLinkStarted = useRef(false);
+  const [productLinkRetry, setProductLinkRetry] = useState(0);
+  const productLinkPageRef = useRef({
+    initialProducts: loaderData.initialProducts,
+    initialTotal: loaderData.initialTotal,
+  });
+  productLinkPageRef.current = {
+    initialProducts: loaderData.initialProducts,
+    initialTotal: loaderData.initialTotal,
+  };
 
   // ----- banners / result -----
   const [result, setResult] = useState<ActionResult | null>(null);
@@ -1172,9 +1180,24 @@ export default function PrintLabelsPage() {
   // variant cache and selection helpers as a manual product selection.
   useEffect(() => {
     const productGid = loaderData.productGid;
-    if (!productGid || productLinkStarted.current) return;
-    productLinkStarted.current = true;
+    if (!productGid) return;
     let cancelled = false;
+    let timedOut = false;
+    let finished = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 20_000);
+    const finish = (
+      status: "ready" | "empty" | "error" | "unsynced",
+      notice: string | null = null,
+    ) => {
+      finished = true;
+      setProductLinkStatus(status);
+      setProductLinkNotice(notice);
+    };
+
     setProductLinkStatus("loading");
     setProductLinkNotice(null);
 
@@ -1182,7 +1205,7 @@ export default function PrintLabelsPage() {
       try {
         const response = await fetch(
           `/api/print-labels/variants?productGid=${encodeURIComponent(productGid)}`,
-          { credentials: "same-origin" },
+          { credentials: "same-origin", signal: controller.signal },
         );
         const payload = await response.json() as {
           variants?: VariantDetail[];
@@ -1196,13 +1219,11 @@ export default function PrintLabelsPage() {
         const product = payload.products?.find((row) => row.gid === productGid);
         if (!product) {
           if (payload.catalogSyncState !== "ready") {
-            setProductLinkStatus("unsynced");
-            setProductLinkNotice(payload.catalogSyncState === "running"
+            finish("unsynced", payload.catalogSyncState === "running"
               ? "The catalog is syncing. Wait for the sync to finish, then open Print Labels again."
               : "The catalog has not finished its first sync. Sync the catalog from the Dashboard, then open Print Labels again.");
           } else {
-            setProductLinkStatus("error");
-            setProductLinkNotice("This product is not in the synced catalog cache. Sync the catalog from the Dashboard, then try again.");
+            finish("error", "This product is not in the synced catalog cache. Sync the catalog from the Dashboard, then try again.");
           }
           return;
         }
@@ -1210,8 +1231,9 @@ export default function PrintLabelsPage() {
         setProducts((previous) => previous.some((row) => row.gid === product.gid)
           ? previous.map((row) => row.gid === product.gid ? product : row)
           : [product, ...previous]);
-        const alreadyOnInitialPage = loaderData.initialProducts.some((row) => row.gid === product.gid);
-        setTotal((previous) => Math.max(previous, loaderData.initialTotal + (alreadyOnInitialPage ? 0 : 1)));
+        const initialPage = productLinkPageRef.current;
+        const alreadyOnInitialPage = initialPage.initialProducts.some((row) => row.gid === product.gid);
+        setTotal((previous) => Math.max(previous, initialPage.initialTotal + (alreadyOnInitialPage ? 0 : 1)));
         setExpanded((previous) => new Set([...previous, product.gid]));
         const variants = payload.variants ?? [];
         setVariantCache((previous) => ({
@@ -1219,21 +1241,34 @@ export default function PrintLabelsPage() {
           [variantCacheKey(product.gid, "")]: variants,
         }));
         if (variants.length === 0) {
-          setProductLinkStatus("empty");
-          setProductLinkNotice("This product has no variants to print.");
+          finish("empty", "This product has no variants to print.");
           return;
         }
         tickVariantsRef.current(variants);
-        setProductLinkStatus("ready");
+        finish("ready");
       } catch (error) {
         if (cancelled) return;
-        setProductLinkStatus("error");
-        setProductLinkNotice(error instanceof Error ? error.message : "Could not load this product's variants.");
+        finish("error", timedOut
+          ? "Loading variants timed out after 20 seconds. Check your connection and retry."
+          : error instanceof Error
+            ? error.message
+            : "Could not load this product's variants. Retry loading variants.");
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (!cancelled && !finished) {
+          finish("error", timedOut
+            ? "Loading variants timed out after 20 seconds. Check your connection and retry."
+            : "Could not finish loading this product's variants. Retry loading variants.");
+        }
       }
     })();
 
-    return () => { cancelled = true; };
-  }, [loaderData.initialProducts, loaderData.initialTotal, loaderData.productGid]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [loaderData.productGid, productLinkRetry]);
 
   /** Removes gids from the selection + every side map (products, touched, capped). */
   const removeSelectedGids = (gids: string[]) => {
@@ -1838,6 +1873,14 @@ export default function PrintLabelsPage() {
         {productLinkNotice && productLinkStatus !== "ready" && (
           <s-banner tone={productLinkStatus === "error" ? "critical" : "warning"}>
             {productLinkNotice}
+            {productLinkStatus === "error" && (
+              <s-button
+                variant="secondary"
+                onClick={() => setProductLinkRetry((attempt) => attempt + 1)}
+              >
+                Retry loading variants
+              </s-button>
+            )}
           </s-banner>
         )}
         {listError && (

@@ -12,7 +12,7 @@
  *   verified admin session.
  */
 
-export const ALLOWED_OPERATIONS = ["status", "generate"] as const;
+export const ALLOWED_OPERATIONS = ["status", "generate", "printUrl"] as const;
 export type ProductBarcodeOperation = (typeof ALLOWED_OPERATIONS)[number];
 
 /** Shopify product GIDs we accept: gid://shopify/Product/<numeric id> */
@@ -39,7 +39,7 @@ export type ParseProductBarcodeRequestResult =
 
 /**
  * Validates the decoded JSON body of an extension fetch. Accepts an exact
- * shape: { operation: "status" | "generate", productGid: string }. Extra
+ * shape: { operation: "status" | "generate" | "printUrl", productGid: string }. Extra
  * fields are ignored (never trusted), missing/wrong fields are rejected.
  */
 export function parseProductBarcodeActionRequest(

@@ -1,5 +1,6 @@
 import "@shopify/ui-extensions/preact";
 import {render} from "preact";
+import {useEffect, useState} from "preact/hooks";
 
 export default async () => {
   render(<Extension />, document.body);
@@ -8,9 +9,40 @@ export default async () => {
 function Extension() {
   const {i18n, close, data} = shopify;
   const productGid = data?.selected?.[0]?.id;
-  const printLabelsUrl = productGid
-    ? `/app/print-labels?productGid=${encodeURIComponent(productGid)}`
-    : null;
+  const [printLabelsUrl, setPrintLabelsUrl] = useState(null);
+  const [linkState, setLinkState] = useState(productGid ? "loading" : "noProduct");
+
+  useEffect(() => {
+    if (!productGid) {
+      setLinkState("noProduct");
+      return;
+    }
+
+    let cancelled = false;
+    setPrintLabelsUrl(null);
+    setLinkState("loading");
+    void (async () => {
+      try {
+        const response = await fetch("/api/product-barcode-action", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          body: JSON.stringify({operation: "printUrl", productGid}),
+        });
+        const result = await response.json();
+        if (!response.ok || !result?.ok || typeof result.url !== "string") {
+          throw new Error("Could not prepare the Print Labels link.");
+        }
+        if (cancelled) return;
+        setPrintLabelsUrl(result.url);
+        setLinkState("ready");
+      } catch {
+        if (cancelled) return;
+        setLinkState("unavailable");
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [productGid]);
 
   return (
     <s-admin-action>
@@ -18,19 +50,22 @@ function Extension() {
         <s-text>{i18n.translate("intro")}</s-text>
         {!printLabelsUrl && (
           <s-banner tone="critical">
-            {i18n.translate("productUnavailable")}
+            {i18n.translate(
+              linkState === "loading"
+                ? "loadingLink"
+                : linkState === "noProduct"
+                  ? "productUnavailable"
+                  : "linkUnavailable",
+            )}
           </s-banner>
         )}
+        <s-text>{i18n.translate("appFallback")}</s-text>
+        {printLabelsUrl && (
+          <s-link href={printLabelsUrl} target="_blank">
+            {i18n.translate("openPrintLabels")}
+          </s-link>
+        )}
       </s-stack>
-      {printLabelsUrl ? (
-        <s-link slot="primary-action" href={printLabelsUrl}>
-          {i18n.translate("openPrintLabels")}
-        </s-link>
-      ) : (
-        <s-button slot="primary-action" disabled>
-          {i18n.translate("openPrintLabels")}
-        </s-button>
-      )}
       <s-button slot="secondary-actions" onClick={() => close()}>
         {i18n.translate("close")}
       </s-button>
