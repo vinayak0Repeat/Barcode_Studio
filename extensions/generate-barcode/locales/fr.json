@@ -1,4 +1,25 @@
 {
   "name": "Générer le code-barres",
-  "welcome": "Bienvenue dans l'extension {{target}}!"
+  "loading": "Vérification des codes-barres de ce produit…",
+  "running": "Génération des codes-barres…",
+  "counts": "Variantes sans code-barres : {{missing}} sur {{total}} ({{ready}} en ont déjà un).",
+  "allSet": "Les {{total}} variantes ont déjà un code-barres. Rien à générer.",
+  "generationDone": "Génération terminée : {{generated}} généré(s), {{skipped}} inchangé(s).",
+  "buttonGenerate": "Générer les codes-barres manquants",
+  "buttonDone": "Terminé",
+  "buttonRetry": "Réessayer",
+  "buttonClose": "Fermer",
+  "hint_catalog_sync_pending": "Barcode Studio synchronise encore le catalogue de cette boutique pour la première fois. Attendez la fin de la synchronisation, puis réessayez.",
+  "hint_catalog_sync_running": "Une synchronisation du catalogue est en cours. Réessayez une fois terminée.",
+  "hint_write_job_running": "Une autre tâche de codes-barres ou de SKU est en cours pour cette boutique. Réessayez une fois terminée.",
+  "hint_write_guard_refusal": "Barcode Studio n'est pas encore autorisé à écrire sur cette boutique. Contactez le propriétaire de la boutique si vous pensez que c'est une erreur.",
+  "hint_unsupported_barcode_format": "Barcode Studio génère uniquement des codes-barres Code 128. Le type de code-barres peut être modifié dans les paramètres de Barcode Studio.",
+  "hint_product_not_found": "Ce produit est introuvable dans la boutique.",
+  "hint_no_variants": "Ce produit n'a aucune variante, il n'y a donc aucun code-barres à générer.",
+  "hint_catalog_refresh_failed": "Barcode Studio n'a pas pu charger ce produit depuis Shopify. Veuillez réessayer dans un instant.",
+  "hint_shopify_api_error": "Shopify a refusé la demande. Vérifiez que Barcode Studio dispose toujours des autorisations requises, puis réessayez.",
+  "hint_write_failed": "Aucune modification n'a été effectuée sur Shopify. Veuillez réessayer.",
+  "hint_unexpected_error": "Veuillez réessayer dans un instant.",
+  "hint_network_error": "Impossible de joindre Barcode Studio. Vérifiez votre connexion et réessayez.",
+  "hint_default": "Veuillez réessayer."
 }

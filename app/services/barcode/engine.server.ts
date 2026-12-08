@@ -399,22 +399,32 @@ export function buildRealDeps(
 // Preconditions + JobRun helpers
 
 /** Shared with the SKU engine (Step 5). */
+export class CatalogSyncPendingError extends Error {
+  constructor() {
+    super("Refusing to generate barcodes: the catalog cache has never been synced (stale cache = unsafe taken set).");
+    this.name = "CatalogSyncPendingError";
+  }
+}
+
+export class CatalogSyncRunningError extends Error {
+  constructor() {
+    super("Refusing to generate barcodes: a catalog sync is currently running.");
+    this.name = "CatalogSyncRunningError";
+  }
+}
+
 export async function assertSafeToWrite(shopDomain: string) {
   const syncState = await prisma.syncState.findUnique({
     where: { shopId: shopDomain },
   });
   if (!syncState?.lastFullSyncAt) {
-    throw new Error(
-      "Refusing to generate barcodes: the catalog cache has never been synced (stale cache = unsafe taken set).",
-    );
+    throw new CatalogSyncPendingError();
   }
   const runningSync = await prisma.jobRun.findFirst({
     where: { shopId: shopDomain, type: "catalog_sync", status: "running" },
   });
   if (runningSync) {
-    throw new Error(
-      "Refusing to generate barcodes: a catalog sync is currently running.",
-    );
+    throw new CatalogSyncRunningError();
   }
 }
 

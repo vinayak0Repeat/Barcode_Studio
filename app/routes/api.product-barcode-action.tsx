@@ -4,6 +4,21 @@ import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { refetchAndUpsertProduct } from "../services/catalog/webhookApply.server";
 import {
+  generateForVariants,
+  getBarcodeConfig,
+  assertSafeToWrite,
+  CatalogSyncPendingError,
+  CatalogSyncRunningError,
+  BatchAbortedError,
+  BatchDegradedError,
+} from "../services/barcode/engine.server";
+import { generationSupported } from "../services/barcode/validate.server";
+import {
+  assertWriteAllowed,
+  WriteNotAllowedError,
+} from "../services/shopify/barcodeWriter.server";
+import { ShopifyGraphQLRequestError } from "../services/shopify/client.server";
+import {
   parseProductBarcodeActionRequest,
   summarizeVariants,
   type ProductBarcodeRequestError,
@@ -91,6 +106,31 @@ async function handleStatus(
   ctx: RouteContext,
   productGid: string,
 ): Promise<Response> {
+  const resolved = await resolveProduct(ctx, productGid);
+  if (resolved instanceof Response) return resolved;
+
+  const counts = summarizeVariants(resolved.variants);
+  return jsonOk(ctx, 200, {
+    ok: true,
+    operation: "status",
+    product: {
+      gid: resolved.product.gid,
+      title: resolved.product.title,
+      status: resolved.product.status,
+    },
+    counts,
+  });
+}
+
+/**
+ * Resolves the product from the shop-scoped cache, refreshing it from
+ * Shopify (read-only) when it is not cached. Shared by status + generate.
+ * Returns a 404/502 Response on failure, or the cached view.
+ */
+async function resolveProduct(
+  ctx: RouteContext,
+  productGid: string,
+): Promise<CachedProductView | Response> {
   let cached = await loadProductWithVariants(ctx.shop, productGid);
 
   if (!cached) {
@@ -98,7 +138,6 @@ async function handleStatus(
     try {
       refreshed = await refetchAndUpsertProduct(ctx.shop, ctx.admin, productGid);
     } catch (error) {
-      // Refresh itself failed (Shopify API error, permissions, ...).
       console.error(
         `product-barcode-action: cache refresh failed for ${ctx.shop} ${productGid}:`,
         error,
@@ -125,15 +164,126 @@ async function handleStatus(
     }
   }
 
-  const counts = summarizeVariants(cached.variants);
+  return cached;
+}
+
+/**
+ * Operation "generate": assign barcodes to this product's variants that are
+ * MISSING one, via the existing engine. Never passes force — variants that
+ * already have a barcode are skipped and never overwritten.
+ *
+ * Variant IDs are derived exclusively from the shop-scoped cache; the
+ * client only ever supplies the product GID.
+ *
+ * Pre-flight checks call the engine's own exported guards so the extension
+ * gets exact, actionable error codes (and no doomed JobRun rows are
+ * claimed). The engine re-verifies everything authoritatively.
+ */
+async function handleGenerate(
+  ctx: RouteContext,
+  productGid: string,
+): Promise<Response> {
+  const resolved = await resolveProduct(ctx, productGid);
+  if (resolved instanceof Response) return resolved;
+
+  const summary = summarizeVariants(resolved.variants);
+
+  if (summary.total === 0) {
+    return jsonError(ctx, 400, {
+      code: "no_variants",
+      message: "This product has no variants, so there are no barcodes to generate.",
+    });
+  }
+
+  if (summary.withoutBarcode === 0) {
+    // Never overwrite: nothing missing means nothing to do (still a success).
+    return jsonOk(ctx, 200, {
+      ok: true,
+      operation: "generate",
+      product: {
+        gid: resolved.product.gid,
+        title: resolved.product.title,
+        status: resolved.product.status,
+      },
+      nothingToDo: true,
+      generated: 0,
+      skipped: summary.withBarcode,
+      jobRunId: null,
+      counts: summary,
+    });
+  }
+
+  // Write guard refusal: surface the existing reason verbatim.
+  try {
+    assertWriteAllowed(ctx.shop);
+  } catch (error) {
+    return jsonError(ctx, 403, {
+      code: "write_guard_refusal",
+      message:
+        error instanceof Error
+          ? error.message
+          : "Shopify writes are disabled for this store.",
+    });
+  }
+
+  // Catalog sync not done / still running.
+  try {
+    await assertSafeToWrite(ctx.shop);
+  } catch (error) {
+    if (
+      error instanceof CatalogSyncPendingError ||
+      error instanceof CatalogSyncRunningError
+    ) {
+      return jsonError(ctx, 409, {
+        code:
+          error instanceof CatalogSyncPendingError
+            ? "catalog_sync_pending"
+            : "catalog_sync_running",
+        message: error.message,
+      });
+    }
+    throw error;
+  }
+
+  // Unsupported barcode format (generation supports Code 128 only).
+  const config = await getBarcodeConfig(ctx.shop);
+  if (!generationSupported(config)) {
+    return jsonError(ctx, 409, {
+      code: "unsupported_barcode_format",
+      message: `Barcode Studio generates Code 128 barcodes only. This store is configured for ${config.type}; change the barcode type in Barcode Studio settings.`,
+    });
+  }
+
+  // Only the variants that are missing a barcode; NO force option.
+  const missingGids = resolved.variants
+    .filter((variant) => !variant.barcode)
+    .map((variant) => variant.gid);
+
+  const result = await generateForVariants(ctx.shop, ctx.admin, missingGids, {});
+
+  if (result.alreadyRunning) {
+    return jsonError(ctx, 409, {
+      code: "write_job_running",
+      message:
+        "Another barcode or SKU job is currently running for this store. Try again once it finishes.",
+    });
+  }
+
+  // Fresh coverage after the engine updated the cache.
+  const after = await loadProductWithVariants(ctx.shop, productGid);
+  const counts = summarizeVariants(after?.variants ?? []);
+
   return jsonOk(ctx, 200, {
     ok: true,
-    operation: "status",
+    operation: "generate",
     product: {
-      gid: cached.product.gid,
-      title: cached.product.title,
-      status: cached.product.status,
+      gid: resolved.product.gid,
+      title: resolved.product.title,
+      status: resolved.product.status,
     },
+    generated: result.assignments.length,
+    skipped: summary.total - result.assignments.length,
+    jobRunId: result.jobRunId,
     counts,
   });
 }
@@ -169,13 +319,40 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       case "status":
         return await handleStatus(ctx, parsed.value.productGid);
       case "generate":
-        // Wired up in Step 3 (generateForVariants, no force).
-        return jsonError(ctx, 501, {
-          code: "not_implemented",
-          message: "Barcode generation is not available yet.",
-        });
+        return await handleGenerate(ctx, parsed.value.productGid);
     }
   } catch (error) {
+    // Classify engine/Shopify failures into distinct, actionable codes.
+    if (error instanceof WriteNotAllowedError) {
+      // TOCTOU: the guard flipped between pre-flight and the write.
+      return jsonError(ctx, 403, {
+        code: "write_guard_refusal",
+        message: error.message,
+      });
+    }
+    if (error instanceof BatchDegradedError || error instanceof BatchAbortedError) {
+      // The batch was rolled back (aborted) or partially compensated (degraded).
+      console.error(
+        `product-barcode-action write failed for ${ctx.shop}:`,
+        error,
+      );
+      return jsonError(ctx, 502, {
+        code: "write_failed",
+        message:
+          "Writing the barcodes to Shopify failed and was rolled back. Please try again.",
+      });
+    }
+    if (error instanceof ShopifyGraphQLRequestError) {
+      console.error(
+        `product-barcode-action Shopify API error for ${ctx.shop}:`,
+        error.message,
+      );
+      return jsonError(ctx, 502, {
+        code: "shopify_api_error",
+        message:
+          "Shopify rejected the request (missing permission or API error). Please try again.",
+      });
+    }
     console.error(
       `product-barcode-action failed for ${ctx.shop} (${parsed.value.operation}):`,
       error,

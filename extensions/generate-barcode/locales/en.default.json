@@ -1,4 +1,25 @@
 {
   "name": "Generate barcode",
-  "welcome": "Welcome to the {{target}} extension!"
+  "loading": "Checking this product's barcodes…",
+  "running": "Generating barcodes…",
+  "counts": "Variants missing a barcode: {{missing}} of {{total}} ({{ready}} already have one).",
+  "allSet": "All {{total}} variants already have barcodes. Nothing to generate.",
+  "generationDone": "Barcode generation finished: {{generated}} generated, {{skipped}} unchanged.",
+  "buttonGenerate": "Generate barcodes for missing variants",
+  "buttonDone": "Done",
+  "buttonRetry": "Try again",
+  "buttonClose": "Close",
+  "hint_catalog_sync_pending": "Barcode Studio is still syncing this store's catalog for the first time. Wait for the sync to finish, then try again.",
+  "hint_catalog_sync_running": "A catalog sync is running right now. Try again once it finishes.",
+  "hint_write_job_running": "Another barcode or SKU job is running for this store. Try again once it finishes.",
+  "hint_write_guard_refusal": "Barcode Studio is not allowed to write to this store yet. Contact the store owner if you think this is a mistake.",
+  "hint_unsupported_barcode_format": "Barcode Studio generates Code 128 barcodes only. The barcode type can be changed in Barcode Studio settings.",
+  "hint_product_not_found": "This product was not found in the store.",
+  "hint_no_variants": "This product has no variants, so there are no barcodes to generate.",
+  "hint_catalog_refresh_failed": "Barcode Studio could not load this product from Shopify. Please try again in a moment.",
+  "hint_shopify_api_error": "Shopify rejected the request. Check that Barcode Studio still has the required permissions, then try again.",
+  "hint_write_failed": "Nothing was changed on Shopify. Please try again.",
+  "hint_unexpected_error": "Please try again in a moment.",
+  "hint_network_error": "Could not reach Barcode Studio. Check your connection and try again.",
+  "hint_default": "Please try again."
 }
