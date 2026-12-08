@@ -29,11 +29,50 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     );
   }
 
+  if (gids.some((gid) => !/^gid:\/\/shopify\/Product\/\d+$/.test(gid))) {
+    return new Response(
+      JSON.stringify({ variants: [], error: "Invalid product GID" }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+  }
+
   try {
-    const variants = await bulkVariantsForProducts(prisma, session.shop, gids, q);
+    const [variants, products, syncState, runningSync] = await Promise.all([
+      bulkVariantsForProducts(prisma, session.shop, gids, q),
+      prisma.cachedProduct.findMany({
+        where: { shopId: session.shop, gid: { in: gids } },
+        select: { gid: true, title: true, productType: true, imageUrl: true },
+      }),
+      prisma.syncState.findUnique({
+        where: { shopId: session.shop },
+        select: { lastFullSyncAt: true },
+      }),
+      prisma.jobRun.findFirst({
+        where: { shopId: session.shop, type: "catalog_sync", status: "running" },
+        select: { id: true },
+      }),
+    ]);
     const statuses = await barcodeStatuses(session.shop, variants.map((variant) => variant.gid));
     const withStatus = variants.map((variant) => ({ ...variant, barcodeStatus: statuses.get(variant.gid) ?? "missing" }));
-    return new Response(JSON.stringify({ variants: withStatus }), {
+    const productsWithCounts = products.map((product) => {
+      const productVariants = variants.filter((variant) => variant.productGid === product.gid);
+      return {
+        ...product,
+        variantCount: productVariants.length,
+        withBarcode: productVariants.filter((variant) => Boolean(variant.barcode)).length,
+        stockSum: productVariants.reduce((sum, variant) => sum + (variant.inventoryQuantity ?? 0), 0),
+        matchedVariantGids: [],
+      };
+    });
+    return new Response(JSON.stringify({
+      variants: withStatus,
+      products: productsWithCounts,
+      catalogSyncState: runningSync
+        ? "running"
+        : syncState?.lastFullSyncAt
+          ? "ready"
+          : "pending",
+    }), {
       status: 200,
       headers: { "content-type": "application/json", "cache-control": "no-store" },
     });

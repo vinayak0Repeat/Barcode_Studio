@@ -1,4 +1,7 @@
 {
   "name": "Print barcode labels",
-  "welcome": "Welcome to the {{target}} extension!"
+  "intro": "Open Print Labels to choose variants, adjust quantities, and preview labels for this product.",
+  "openPrintLabels": "Open Print Labels",
+  "close": "Close",
+  "productUnavailable": "Shopify did not provide a selected product. Close this action and open it from a product page."
 }

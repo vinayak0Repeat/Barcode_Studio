@@ -172,7 +172,11 @@ export const loader = withPerfLoader("app.print-labels", async ({ request }: Loa
     ?? sizes.find((size) => size.id === defaultTemplate?.sizeId)?.id ?? sizes[0]?.id ?? "";
 
   // Job restoration is shop-scoped and uses the existing local cache only.
-  const restoreId = new URL(request.url).searchParams.get("job");
+  const searchParams = new URL(request.url).searchParams;
+  const restoreId = searchParams.get("job");
+  // Job restoration takes precedence so existing print-history links keep
+  // restoring their saved selection even if a product GID is also present.
+  const productGid = restoreId ? null : searchParams.get("productGid");
   const restoreJob = restoreId ? await prisma.printJob.findFirst({
     where: { id: restoreId, shopId },
     select: {
@@ -221,6 +225,7 @@ export const loader = withPerfLoader("app.print-labels", async ({ request }: Loa
   return {
     initialProducts: restore ? [...firstPage.products, ...restore.products.filter((row) => !firstPage.products.some((first) => first.gid === row.gid))] : firstPage.products,
     initialTotal: firstPage.total,
+    productGid,
     sizes: sizes.map((s) => ({
       id: s.id,
       name: s.name,
@@ -791,6 +796,9 @@ export default function PrintLabelsPage() {
   /** Perf pass: parent rows whose variants are loading for an optimistic tick. */
   const [pendingProducts, setPendingProducts] = useState<Set<string>>(() => new Set());
   const [restoreNotice, setRestoreNotice] = useState<string | null>(() => loaderData.restore?.missing.length ? `Could not restore: ${loaderData.restore.missing.join("; ")}` : null);
+  const [productLinkStatus, setProductLinkStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error" | "unsynced">("idle");
+  const [productLinkNotice, setProductLinkNotice] = useState<string | null>(null);
+  const productLinkStarted = useRef(false);
 
   // ----- banners / result -----
   const [result, setResult] = useState<ActionResult | null>(null);
@@ -1121,10 +1129,10 @@ export default function PrintLabelsPage() {
   };
 
   // ----- selection helpers -----
-  const quantityFor = (variant: VariantDetail) => mode === "stock"
+  const quantityFor = useCallback((variant: VariantDetail) => mode === "stock"
     ? quantityFromStock(variant.inventoryQuantity)
-    : { quantity: 1, capped: false, zeroStock: false };
-  const tickVariants = (variants: VariantDetail[]) => {
+    : { quantity: 1, capped: false, zeroStock: false }, [mode]);
+  const tickVariants = useCallback((variants: VariantDetail[]) => {
     const capped = new Set<string>();
     setSelected((prev) => {
       const next = new Map(prev);
@@ -1155,7 +1163,77 @@ export default function PrintLabelsPage() {
       for (const variant of variants) next.set(variant.gid, variant.barcode);
       return next;
     });
-  };
+  }, [quantityFor]);
+  const tickVariantsRef = useRef(tickVariants);
+  tickVariantsRef.current = tickVariants;
+
+  // The product action links into this page with a single product GID. Load
+  // variants through the existing authenticated endpoint, then use the same
+  // variant cache and selection helpers as a manual product selection.
+  useEffect(() => {
+    const productGid = loaderData.productGid;
+    if (!productGid || productLinkStarted.current) return;
+    productLinkStarted.current = true;
+    let cancelled = false;
+    setProductLinkStatus("loading");
+    setProductLinkNotice(null);
+
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/print-labels/variants?productGid=${encodeURIComponent(productGid)}`,
+          { credentials: "same-origin" },
+        );
+        const payload = await response.json() as {
+          variants?: VariantDetail[];
+          products?: PrintLabelProduct[];
+          catalogSyncState?: "pending" | "running" | "ready";
+          error?: string;
+        };
+        if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+        if (cancelled) return;
+
+        const product = payload.products?.find((row) => row.gid === productGid);
+        if (!product) {
+          if (payload.catalogSyncState !== "ready") {
+            setProductLinkStatus("unsynced");
+            setProductLinkNotice(payload.catalogSyncState === "running"
+              ? "The catalog is syncing. Wait for the sync to finish, then open Print Labels again."
+              : "The catalog has not finished its first sync. Sync the catalog from the Dashboard, then open Print Labels again.");
+          } else {
+            setProductLinkStatus("error");
+            setProductLinkNotice("This product is not in the synced catalog cache. Sync the catalog from the Dashboard, then try again.");
+          }
+          return;
+        }
+
+        setProducts((previous) => previous.some((row) => row.gid === product.gid)
+          ? previous.map((row) => row.gid === product.gid ? product : row)
+          : [product, ...previous]);
+        const alreadyOnInitialPage = loaderData.initialProducts.some((row) => row.gid === product.gid);
+        setTotal((previous) => Math.max(previous, loaderData.initialTotal + (alreadyOnInitialPage ? 0 : 1)));
+        setExpanded((previous) => new Set([...previous, product.gid]));
+        const variants = payload.variants ?? [];
+        setVariantCache((previous) => ({
+          ...previous,
+          [variantCacheKey(product.gid, "")]: variants,
+        }));
+        if (variants.length === 0) {
+          setProductLinkStatus("empty");
+          setProductLinkNotice("This product has no variants to print.");
+          return;
+        }
+        tickVariantsRef.current(variants);
+        setProductLinkStatus("ready");
+      } catch (error) {
+        if (cancelled) return;
+        setProductLinkStatus("error");
+        setProductLinkNotice(error instanceof Error ? error.message : "Could not load this product's variants.");
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [loaderData.initialProducts, loaderData.initialTotal, loaderData.productGid]);
 
   /** Removes gids from the selection + every side map (products, touched, capped). */
   const removeSelectedGids = (gids: string[]) => {
@@ -1754,6 +1832,14 @@ export default function PrintLabelsPage() {
         </div>
         <div className="bs-print-showing">Showing {products.length} of {total} product(s){missingSelectedNoteCount > 0 && <span className="bs-print-selection-note">{missingSelectedNoteCount} selected without barcode (not printed)</span>}{selected.size > 0 && totalLabels === 0 && missingSelectedCount > 0 && <span className="bs-print-empty-hint">Generate barcodes first</span>}</div>
         {restoreNotice && <s-banner tone="warning">{restoreNotice}<button type="button" onClick={() => setRestoreNotice(null)}>Dismiss</button></s-banner>}
+        {productLinkStatus === "loading" && (
+          <s-banner tone="info">Loading the selected product&apos;s variants…</s-banner>
+        )}
+        {productLinkNotice && productLinkStatus !== "ready" && (
+          <s-banner tone={productLinkStatus === "error" ? "critical" : "warning"}>
+            {productLinkNotice}
+          </s-banner>
+        )}
         {listError && (
           <s-banner tone="critical">
             {listError}{" "}
