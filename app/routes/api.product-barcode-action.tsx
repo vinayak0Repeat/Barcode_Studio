@@ -1,4 +1,4 @@
-import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
@@ -72,6 +72,27 @@ function jsonError(
       status,
       headers: JSON_HEADERS,
     }),
+  );
+}
+
+function missingTokenResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: "unauthorized",
+        message: "A valid Shopify session token is required.",
+      },
+    }),
+    {
+      status: 401,
+      headers: {
+        ...JSON_HEADERS,
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "Authorization, Content-Type",
+        "access-control-allow-methods": "POST, OPTIONS",
+      },
+    },
   );
 }
 
@@ -314,6 +335,14 @@ async function handleGenerate(
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
+  // authenticate.admin treats requests without a token as embedded document
+  // loads and can return an App Bridge page. An extension POST is an API call,
+  // so reject a missing token explicitly; tokens that are present are still
+  // verified by authenticate.admin below.
+  if (!request.headers.get("authorization")?.trim()) {
+    return missingTokenResponse();
+  }
+
   const { session, admin, cors } = await authenticate.admin(request);
   const ctx: RouteContext = { cors, shop: session.shop, admin };
 
@@ -389,4 +418,35 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       message: "Barcode Studio hit an unexpected error. Please try again.",
     });
   }
+};
+
+/**
+ * The Shopify app package answers extension CORS preflights from
+ * authenticate.admin before checking for a session token. In the installed
+ * package that response includes origin + requested headers but omits
+ * Access-Control-Allow-Methods, so add the methods this endpoint supports.
+ */
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  let auth: Awaited<ReturnType<typeof authenticate.admin>>;
+  try {
+    auth = await authenticate.admin(request);
+  } catch (error) {
+    // authenticate.admin deliberately throws its 204 preflight Response;
+    // pass it through with the missing method header added. OPTIONS never
+    // requires a session token (verified in the installed package helper).
+    if (request.method === "OPTIONS" && error instanceof Response) {
+      error.headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    }
+    throw error;
+  }
+
+  const ctx: RouteContext = {
+    cors: auth.cors,
+    shop: auth.session.shop,
+    admin: auth.admin,
+  };
+  return jsonError(ctx, 405, {
+    code: "method_not_allowed",
+    message: "Use POST with a JSON body.",
+  });
 };
