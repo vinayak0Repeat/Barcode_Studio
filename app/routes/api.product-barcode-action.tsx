@@ -21,6 +21,8 @@ import { ShopifyGraphQLRequestError } from "../services/shopify/client.server";
 import {
   parseProductBarcodeActionRequest,
   summarizeVariants,
+  variantHasBarcode,
+  sortVariantsForDisplay,
   type ProductBarcodeRequestError,
 } from "../services/barcode/productAction.shared";
 
@@ -29,15 +31,19 @@ import {
  * ("Generate barcode" and "Print barcode labels").
  *
  * POST /api/product-barcode-action
- * Body: { operation: "status" | "generate" | "printUrl", productGid: "gid://shopify/Product/<id>" }
+ * Body: { operation: "status" | "generate" | "printUrl",
+ *         productGid: "gid://shopify/Product/<id>",
+ *         variantGids?: string[] (generate only) }
  *
  * Contract:
  * - authenticate.admin verifies the signed ID-token that Shopify adds to
  *   extension fetches; every response goes through its `cors` helper so the
  *   extension origin can read it.
  * - the shop comes ONLY from the verified session; never from the body.
- * - variant IDs are NEVER taken from the client; they are derived from the
- *   shop-scoped CachedVariant rows (operation "generate" — Step 3).
+ * - the client's `variantGids` selection is never trusted as-is: generate
+ *   intersects it with the shop-scoped CachedVariant rows of THIS product, so
+ *   a forged or foreign variant GID can never be written, and variants that
+ *   already have a barcode are always skipped (never overwritten).
  * - errors are safe, coded messages; no stack traces or secrets in responses.
  */
 
@@ -98,7 +104,33 @@ function missingTokenResponse(): Response {
 
 interface CachedProductView {
   product: { gid: string; title: string | null; status: string | null };
-  variants: Array<{ gid: string; barcode: string | null }>;
+  variants: Array<{
+    gid: string;
+    title: string | null;
+    sku: string | null;
+    barcode: string | null;
+  }>;
+}
+
+/** The per-variant view the extension's selection list is built from. */
+interface VariantSelectionView {
+  gid: string;
+  title: string | null;
+  sku: string | null;
+  barcode: string | null;
+  hasBarcode: boolean;
+}
+
+function variantViews(
+  variants: ReadonlyArray<CachedProductView["variants"][number]>,
+): VariantSelectionView[] {
+  return sortVariantsForDisplay(variants).map((variant) => ({
+    gid: variant.gid,
+    title: variant.title,
+    sku: variant.sku,
+    barcode: variant.barcode,
+    hasBarcode: variantHasBarcode(variant),
+  }));
 }
 
 /** Build the embedded Print Labels URL from authenticated app/store context. */
@@ -126,7 +158,7 @@ function handlePrintUrl(ctx: RouteContext, productGid: string): Response {
   return jsonOk(ctx, 200, { ok: true, operation: "printUrl", url: url.toString() });
 }
 
-/** Shop-scoped cache read: the product row plus its variant gids/barcodes. */
+/** Shop-scoped cache read: the product row plus its variants. */
 async function loadProductWithVariants(
   shop: string,
   productGid: string,
@@ -138,7 +170,7 @@ async function loadProductWithVariants(
   if (!product) return null;
   const variants = await prisma.cachedVariant.findMany({
     where: { shopId: shop, productGid },
-    select: { gid: true, barcode: true },
+    select: { gid: true, title: true, sku: true, barcode: true },
   });
   return { product, variants };
 }
@@ -165,6 +197,7 @@ async function handleStatus(
       status: resolved.product.status,
     },
     counts,
+    variants: variantViews(resolved.variants),
   });
 }
 
@@ -214,20 +247,25 @@ async function resolveProduct(
 }
 
 /**
- * Operation "generate": assign barcodes to this product's variants that are
- * MISSING one, via the existing engine. Never passes force — variants that
- * already have a barcode are skipped and never overwritten.
+ * Operation "generate": assign barcodes to the SELECTED variants of this
+ * product that are MISSING one, via the existing engine. Never passes force —
+ * variants that already have a barcode are skipped and never overwritten.
  *
- * Variant IDs are derived exclusively from the shop-scoped cache; the
- * client only ever supplies the product GID.
+ * Security: the client's `variantGids` list is never trusted as-is. It is
+ * intersected with the shop-scoped CachedVariant rows of THIS product, so a
+ * forged variant GID (another product's, or another shop's) is simply dropped
+ * and can never reach the engine. Variants that already have a barcode are
+ * dropped from the write set and reported in `skipped`. The engine re-verifies
+ * both rules authoritatively (shop-scoped load, no force).
  *
  * Pre-flight checks call the engine's own exported guards so the extension
  * gets exact, actionable error codes (and no doomed JobRun rows are
- * claimed). The engine re-verifies everything authoritatively.
+ * claimed).
  */
 async function handleGenerate(
   ctx: RouteContext,
   productGid: string,
+  variantGids: string[],
 ): Promise<Response> {
   const resolved = await resolveProduct(ctx, productGid);
   if (resolved instanceof Response) return resolved;
@@ -256,6 +294,41 @@ async function handleGenerate(
       skipped: summary.withBarcode,
       jobRunId: null,
       counts: summary,
+      variants: variantViews(resolved.variants),
+    });
+  }
+
+  // Intersect the client's selection with THIS product's shop-scoped cache
+  // rows. Foreign or forged GIDs are dropped here; already-barcoded variants
+  // are dropped from the write set (skipped, never overwritten).
+  const variantsByGid = new Map(
+    resolved.variants.map((variant) => [variant.gid, variant]),
+  );
+  const knownSelected = variantGids.filter((gid) => variantsByGid.has(gid));
+  const selectedWithBarcode = knownSelected.filter((gid) =>
+    variantHasBarcode(variantsByGid.get(gid)!),
+  );
+  const toGenerate = knownSelected.filter(
+    (gid) => !variantHasBarcode(variantsByGid.get(gid)!),
+  );
+
+  if (toGenerate.length === 0) {
+    // The selection contains nothing this product is missing (e.g. a stale
+    // modal). Same nothingToDo-style success as the all-barcoded case above.
+    return jsonOk(ctx, 200, {
+      ok: true,
+      operation: "generate",
+      product: {
+        gid: resolved.product.gid,
+        title: resolved.product.title,
+        status: resolved.product.status,
+      },
+      nothingToDo: true,
+      generated: 0,
+      skipped: selectedWithBarcode.length,
+      jobRunId: null,
+      counts: summary,
+      variants: variantViews(resolved.variants),
     });
   }
 
@@ -300,12 +373,8 @@ async function handleGenerate(
     });
   }
 
-  // Only the variants that are missing a barcode; NO force option.
-  const missingGids = resolved.variants
-    .filter((variant) => !variant.barcode)
-    .map((variant) => variant.gid);
-
-  const result = await generateForVariants(ctx.shop, ctx.admin, missingGids, {});
+  // Only the SELECTED variants that are missing a barcode; NO force option.
+  const result = await generateForVariants(ctx.shop, ctx.admin, toGenerate, {});
 
   if (result.alreadyRunning) {
     return jsonError(ctx, 409, {
@@ -328,9 +397,12 @@ async function handleGenerate(
       status: resolved.product.status,
     },
     generated: result.assignments.length,
-    skipped: summary.total - result.assignments.length,
+    // Everything selected-but-not-written was skipped (already-barcoded rows
+    // plus, in a race, rows that gained a barcode before the engine ran).
+    skipped: knownSelected.length - result.assignments.length,
     jobRunId: result.jobRunId,
     counts,
+    variants: variantViews(after?.variants ?? []),
   });
 }
 
@@ -375,7 +447,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       case "status":
         return await handleStatus(ctx, parsed.value.productGid);
       case "generate":
-        return await handleGenerate(ctx, parsed.value.productGid);
+        return await handleGenerate(
+          ctx,
+          parsed.value.productGid,
+          parsed.value.variantGids,
+        );
     }
   } catch (error) {
     // Classify engine/Shopify failures into distinct, actionable codes.

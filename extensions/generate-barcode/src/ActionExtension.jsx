@@ -12,6 +12,8 @@ const HINT_KEYS = {
   unsupported_barcode_format: "hint_unsupported_barcode_format",
   product_not_found: "hint_product_not_found",
   no_variants: "hint_no_variants",
+  no_variants_selected: "hint_no_variants_selected",
+  invalid_variant_gids: "hint_invalid_variant_gids",
   catalog_refresh_failed: "hint_catalog_refresh_failed",
   shopify_api_error: "hint_shopify_api_error",
   write_failed: "hint_write_failed",
@@ -52,8 +54,24 @@ function Extension() {
   const [phase, setPhase] = useState("loading");
   const [product, setProduct] = useState(null);
   const [counts, setCounts] = useState(null);
+  const [variants, setVariants] = useState(null);
+  const [selected, setSelected] = useState({});
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
+
+  const applyVariants = useCallback((list) => {
+    setVariants(list);
+    // Default selection: every variant that is missing a barcode, so the
+    // one-click "generate all missing" flow still works. Variants that
+    // already have a barcode are never selectable (never overwritten).
+    const next = {};
+    for (const variant of list) {
+      if (!variant.hasBarcode) {
+        next[variant.gid] = true;
+      }
+    }
+    setSelected(next);
+  }, []);
 
   const loadStatus = useCallback(async () => {
     setPhase("loading");
@@ -62,28 +80,45 @@ function Extension() {
       const body = await callApi({operation: "status", productGid});
       setProduct(body.product);
       setCounts(body.counts);
+      applyVariants(Array.isArray(body.variants) ? body.variants : []);
       setPhase("ready");
     } catch (err) {
       setError(err);
       setPhase("error");
     }
-  }, [productGid]);
+  }, [productGid, applyVariants]);
 
   const generate = useCallback(async () => {
+    const variantGids = (variants ?? [])
+      .filter((variant) => !variant.hasBarcode && selected[variant.gid])
+      .map((variant) => variant.gid);
+    if (variantGids.length === 0) {
+      return;
+    }
     setPhase("running");
     setError(null);
     try {
-      const body = await callApi({operation: "generate", productGid});
+      const body = await callApi({
+        operation: "generate",
+        productGid,
+        variantGids,
+      });
       setResult(body);
       if (body.counts) {
         setCounts(body.counts);
       }
+      if (Array.isArray(body.variants)) {
+        // Refreshed list: the variants that were just generated now show up
+        // as already having a barcode (disabled, with its value).
+        setVariants(body.variants);
+      }
+      setSelected({});
       setPhase("success");
     } catch (err) {
       setError(err);
       setPhase("error");
     }
-  }, [productGid]);
+  }, [productGid, variants, selected]);
 
   useEffect(() => {
     if (productGid) {
@@ -97,6 +132,61 @@ function Extension() {
   const missing = counts?.withoutBarcode ?? 0;
   const total = counts?.total ?? 0;
 
+  const missingVariants = (variants ?? []).filter(
+    (variant) => !variant.hasBarcode,
+  );
+  const selectedCount = missingVariants.filter(
+    (variant) => selected[variant.gid],
+  ).length;
+  const allMissingSelected =
+    missingVariants.length > 0 &&
+    missingVariants.every((variant) => selected[variant.gid]);
+
+  const setVariantSelected = (gid, checked) => {
+    setSelected((previous) => {
+      const next = {...previous};
+      if (checked) {
+        next[gid] = true;
+      } else {
+        delete next[gid];
+      }
+      return next;
+    });
+  };
+
+  const selectAllMissing = () => {
+    setSelected((previous) => {
+      const next = {...previous};
+      for (const variant of missingVariants) {
+        next[variant.gid] = true;
+      }
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelected({});
+
+  const variantDetails = (variant) => {
+    const parts = [];
+    if (variant.sku) {
+      parts.push(t("skuDetail", {sku: variant.sku}));
+    }
+    if (variant.hasBarcode) {
+      parts.push(t("hasBarcodeDetail", {barcode: variant.barcode}));
+    }
+    return parts.length > 0 ? parts.join(" — ") : undefined;
+  };
+
+  const listVisible =
+    (phase === "ready" || phase === "running" || phase === "success") &&
+    variants !== null;
+  const listEditable = phase === "ready";
+  const selectionHeaderVisible =
+    listVisible &&
+    phase !== "success" &&
+    variants.length > 1 &&
+    missingVariants.length > 0;
+
   const primaryButton = (() => {
     if (phase === "success" || (phase === "ready" && total > 0 && missing === 0)) {
       return {label: t("buttonDone"), disabled: false, loading: false, onClick: () => close()};
@@ -108,8 +198,13 @@ function Extension() {
       return {label: t("buttonDone"), disabled: false, loading: false, onClick: () => close()};
     }
     return {
-      label: t("buttonGenerate"),
-      disabled: phase !== "ready" || missing === 0,
+      label:
+        selectedCount === 1
+          ? t("buttonGenerateSelectedOne")
+          : selectedCount > 1
+            ? t("buttonGenerateSelected", {count: selectedCount})
+            : t("buttonGenerate"),
+      disabled: phase !== "ready" || selectedCount === 0,
       loading: phase === "running",
       onClick: generate,
     };
@@ -125,25 +220,77 @@ function Extension() {
           </s-stack>
         )}
 
-        {(phase === "ready" || phase === "success") && product && (
+        {(phase === "ready" || phase === "running" || phase === "success") && product && (
           <s-text type="strong">{product.title || product.gid}</s-text>
         )}
 
-        {(phase === "ready" || phase === "running" || phase === "success") && counts && (
-          <s-text>
-            {total === 0
-              ? t("hint_no_variants")
-              : missing > 0
-                ? t("counts", {missing, total, ready: counts.withBarcode})
-                : t("allSet", {total})}
-          </s-text>
+        {/* Single-variant products stay minimal: the checkbox row alone says
+            everything, so the coverage line is only shown for 0 or 2+ variants. */}
+        {(phase === "ready" || phase === "running" || phase === "success") &&
+          counts &&
+          total !== 1 && (
+            <s-text>
+              {total === 0
+                ? t("hint_no_variants")
+                : missing > 0
+                  ? t("counts", {missing, total, ready: counts.withBarcode})
+                  : t("allSet", {total})}
+            </s-text>
+          )}
+
+        {selectionHeaderVisible && (
+          <s-stack direction="inline" justifyContent="space-between" alignItems="center">
+            <s-text>
+              {t("selectedCount", {
+                selected: selectedCount,
+                total: variants.length,
+              })}
+            </s-text>
+            {missingVariants.length > 1 && (
+              <s-button
+                variant="tertiary"
+                disabled={phase === "running"}
+                onClick={allMissingSelected ? clearSelection : selectAllMissing}
+              >
+                {allMissingSelected ? t("clearSelection") : t("selectAllMissing")}
+              </s-button>
+            )}
+          </s-stack>
+        )}
+
+        {listVisible && (
+          <s-scroll-box
+            accessibilityLabel={t("selectedCount", {
+              selected: selectedCount,
+              total: variants.length,
+            })}
+            maxBlockSize="640px"
+          >
+            <s-stack direction="block" gap="base">
+              {variants.map((variant) => (
+                <s-checkbox
+                  key={variant.gid}
+                  label={variant.title || t("untitledVariant")}
+                  details={variantDetails(variant)}
+                  checked={Boolean(selected[variant.gid])}
+                  disabled={variant.hasBarcode || !listEditable}
+                  onChange={(event) =>
+                    setVariantSelected(variant.gid, event.currentTarget.checked)
+                  }
+                />
+              ))}
+            </s-stack>
+          </s-scroll-box>
         )}
 
         {phase === "success" && result && (
           <s-banner tone="success">
-            {result.nothingToDo
+            {result.nothingToDo && (result.counts?.withoutBarcode ?? 0) === 0
               ? t("allSet", {total})
-              : t("generationDone", {generated: result.generated, skipped: result.skipped})}
+              : t("generationDone", {
+                  generated: result.generated,
+                  skipped: result.skipped,
+                })}
           </s-banner>
         )}
 
