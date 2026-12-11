@@ -184,8 +184,7 @@ function Extension() {
   const selectionHeaderVisible =
     listVisible &&
     phase !== "success" &&
-    variants.length > 1 &&
-    missingVariants.length > 0;
+    variants.length > 1;
 
   const primaryButton = (() => {
     if (phase === "success" || (phase === "ready" && total > 0 && missing === 0)) {
@@ -212,75 +211,116 @@ function Extension() {
 
   return (
     <s-admin-action>
-      <s-stack direction="block">
-        {(phase === "loading" || phase === "running") && (
-          <s-stack direction="inline">
-            <s-spinner accessibilityLabel={phase === "loading" ? t("loading") : t("running")} />
-            <s-text>{phase === "loading" ? t("loading") : t("running")}</s-text>
-          </s-stack>
+      <s-stack direction="block" gap="base">
+        {phase === "loading" && (
+          <s-box
+            background="subdued"
+            border="base"
+            borderRadius="base"
+            minBlockSize="72px"
+            padding="base"
+          >
+            <s-stack direction="inline" gap="base" alignItems="center">
+              <s-spinner accessibilityLabel={t("loading")} />
+              <s-text color="subdued">{t("loading")}</s-text>
+            </s-stack>
+          </s-box>
         )}
 
         {(phase === "ready" || phase === "running" || phase === "success") && product && (
-          <s-text type="strong">{product.title || product.gid}</s-text>
-        )}
-
-        {/* Single-variant products stay minimal: the checkbox row alone says
-            everything, so the coverage line is only shown for 0 or 2+ variants. */}
-        {(phase === "ready" || phase === "running" || phase === "success") &&
-          counts &&
-          total !== 1 && (
-            <s-text>
-              {total === 0
-                ? t("hint_no_variants")
-                : missing > 0
-                  ? t("counts", {missing, total, ready: counts.withBarcode})
-                  : t("allSet", {total})}
-            </s-text>
-          )}
-
-        {selectionHeaderVisible && (
-          <s-stack direction="inline" justifyContent="space-between" alignItems="center">
-            <s-text>
-              {t("selectedCount", {
-                selected: selectedCount,
-                total: variants.length,
-              })}
-            </s-text>
-            {missingVariants.length > 1 && (
-              <s-button
-                variant="tertiary"
-                disabled={phase === "running"}
-                onClick={allMissingSelected ? clearSelection : selectAllMissing}
-              >
-                {allMissingSelected ? t("clearSelection") : t("selectAllMissing")}
-              </s-button>
+          <s-stack direction="block" gap="small">
+            <s-heading fontSize="base">{product.title || product.gid}</s-heading>
+            {total > 0 && counts && (
+              <s-stack direction="inline" gap="small-200">
+                <s-badge tone={missing > 0 ? "warning" : "success"}>
+                  {t("missingCount", {count: missing})}
+                </s-badge>
+                <s-badge tone={counts.withBarcode > 0 ? "success" : "neutral"}>
+                  {t("hasBarcodeCount", {count: counts.withBarcode})}
+                </s-badge>
+              </s-stack>
+            )}
+            {total === 0 && (
+              <s-text color="subdued">{t("hint_no_variants")}</s-text>
             )}
           </s-stack>
         )}
 
-        {listVisible && (
-          <s-scroll-box
-            accessibilityLabel={t("selectedCount", {
-              selected: selectedCount,
-              total: variants.length,
-            })}
-            maxBlockSize="640px"
+        {phase === "running" && (
+          <s-box
+            background="subdued"
+            borderRadius="base"
+            minBlockSize="56px"
+            padding="small"
           >
-            <s-stack direction="block" gap="base">
-              {variants.map((variant) => (
-                <s-checkbox
-                  key={variant.gid}
-                  label={variant.title || t("untitledVariant")}
-                  details={variantDetails(variant)}
-                  checked={Boolean(selected[variant.gid])}
-                  disabled={variant.hasBarcode || !listEditable}
-                  onChange={(event) =>
-                    setVariantSelected(variant.gid, event.currentTarget.checked)
-                  }
-                />
+            <s-stack direction="inline" gap="base" alignItems="center">
+              <s-spinner accessibilityLabel={t("running")} />
+              <s-text color="subdued">{t("running")}</s-text>
+            </s-stack>
+          </s-box>
+        )}
+
+        {listVisible && (
+          <s-box border="base" borderRadius="base" padding="none">
+            <s-stack direction="block">
+              {selectionHeaderVisible && (
+                <s-box background="subdued" padding="small">
+                  <s-stack
+                    direction="inline"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    gap="small"
+                  >
+                    <s-checkbox
+                      label={t("selectAllMissing")}
+                      checked={allMissingSelected}
+                      indeterminate={selectedCount > 0 && !allMissingSelected}
+                      disabled={!listEditable || missingVariants.length === 0}
+                      onChange={() =>
+                        allMissingSelected ? clearSelection() : selectAllMissing()
+                      }
+                    />
+                    <s-text color="subdued" fontSize="small">
+                      {t("selectedCount", {
+                        selected: selectedCount,
+                        total: variants.length,
+                      })}
+                    </s-text>
+                  </s-stack>
+                </s-box>
+              )}
+
+              {variants.map((variant, index) => (
+                <s-stack key={variant.gid} direction="block">
+                  {(selectionHeaderVisible || index > 0) && <s-divider />}
+                  <s-box
+                    background={variant.hasBarcode ? "subdued" : "transparent"}
+                    padding="small"
+                  >
+                    <s-stack
+                      direction="inline"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      gap="small"
+                    >
+                      <s-checkbox
+                        label={variant.title || t("untitledVariant")}
+                        details={variantDetails(variant)}
+                        checked={Boolean(selected[variant.gid])}
+                        disabled={variant.hasBarcode || !listEditable}
+                        onChange={(event) =>
+                          setVariantSelected(variant.gid, event.currentTarget.checked)
+                        }
+                      />
+                      <s-badge tone={variant.hasBarcode ? "success" : "warning"}>
+                        {t(variant.hasBarcode ? "hasBarcodeBadge" : "missingBadge")}
+                      </s-badge>
+                    </s-stack>
+                  </s-box>
+                </s-stack>
               ))}
             </s-stack>
-          </s-scroll-box>
+          </s-box>
         )}
 
         {phase === "success" && result && (
