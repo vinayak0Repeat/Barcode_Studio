@@ -79,6 +79,7 @@ import { barcodeEditFailure } from "../services/labels/barcodeEdit.shared";
 import { openPrintWindow } from "../services/labels/openPrintWindow.shared";
 import { withPerfLoader } from "../services/perf.server";
 import { invalidateDashboardSnapshot } from "../services/dashboard/cache.server";
+import { normalizeProductGid } from "../services/barcode/productAction.shared";
 
 export const meta: MetaFunction = () => [
   { title: "Print Labels | Barcode Studio" },
@@ -176,7 +177,10 @@ export const loader = withPerfLoader("app.print-labels", async ({ request }: Loa
   const restoreId = searchParams.get("job");
   // Job restoration takes precedence so existing print-history links keep
   // restoring their saved selection even if a product GID is also present.
-  const productGid = restoreId ? null : searchParams.get("productGid");
+  const productGid = restoreId
+    ? null
+    : normalizeProductGid(searchParams.get("productGid")) ??
+      normalizeProductGid(searchParams.get("id"));
   const restoreJob = restoreId ? await prisma.printJob.findFirst({
     where: { id: restoreId, shopId },
     select: {

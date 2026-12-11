@@ -19,6 +19,13 @@ export type ProductBarcodeOperation = (typeof ALLOWED_OPERATIONS)[number];
 /** Shopify product GIDs we accept: gid://shopify/Product/<numeric id> */
 export const PRODUCT_GID_PATTERN = /^gid:\/\/shopify\/Product\/\d+$/;
 
+/** Normalize a product ID supplied by a Shopify admin link or app deep link. */
+export function normalizeProductGid(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const gid = /^\d+$/.test(value) ? `gid://shopify/Product/${value}` : value;
+  return PRODUCT_GID_PATTERN.test(gid) ? gid : null;
+}
+
 /** Shopify ProductVariant GIDs we accept: gid://shopify/ProductVariant/<numeric id> */
 export const VARIANT_GID_PATTERN = /^gid:\/\/shopify\/ProductVariant\/\d+$/;
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAX_VARIANT_GIDS,
+  normalizeProductGid,
   parseProductBarcodeActionRequest,
   sortVariantsForDisplay,
   summarizeVariants,
@@ -10,6 +11,23 @@ import {
 
 const PRODUCT_GID = "gid://shopify/Product/123456789";
 const VARIANT = (id: number) => `gid://shopify/ProductVariant/${id}`;
+
+describe("normalizeProductGid", () => {
+  it("normalizes a numeric Shopify product ID", () => {
+    expect(normalizeProductGid("123456789")).toBe(PRODUCT_GID);
+  });
+
+  it("passes through a valid product GID", () => {
+    expect(normalizeProductGid(PRODUCT_GID)).toBe(PRODUCT_GID);
+  });
+
+  it.each(["", "12x", "gid://shopify/ProductVariant/1", "gid://shopify/Product/abc", null, 123])(
+    "rejects an invalid product ID: %s",
+    (value) => {
+      expect(normalizeProductGid(value)).toBeNull();
+    },
+  );
+});
 
 describe("parseProductBarcodeActionRequest", () => {
   describe("generate variantGids validation", () => {
